@@ -8,9 +8,11 @@ for `gpt-oss-safeguard-20b`. The Gradio interface now uses that sibling proxy by
 default; explicit environment settings still support local Ollama.
 
 The proxy already limits requests per IP, caps global concurrent requests and
-bounds output tokens. Its deployment must protect forwarded client-IP headers.
+bounds output tokens to 4,096. It listens on loopback by default and only trusts
+forwarded client-IP headers from explicitly configured proxy addresses.
 The Gradio fixture tests cover request configuration and verdict boundaries,
-including a marker split across chunks and an answer in the same chunk.
+including separate thinking/content fields and markers split across chunks.
+Browser transport fixtures cover JSON records and UTF-8 characters split across reads.
 These tests verify transport and display behavior, not model classification quality.
 
 ## Next work
@@ -27,13 +29,13 @@ These tests verify transport and display behavior, not model classification qual
 
 `APP_STORE_LAUNCH_PACK.md` and `app-store/copy/` retain an early mobile concept.
 There is no native iOS target, app binary, completed store asset set or scheduled
-submission. Recheck platform requirements if that work resumes. The Cursor skill
-files remain intact under `.cursor/skills/` for explicit use during development.
+submission. Recheck platform requirements if that work resumes.
 
 ## Local verification
 
 ```sh
 node --check proxy-server.js
+node --test tests/test_browser_stream.js tests/test_proxy.js
 python3 -m unittest discover -s tests -v
 ```
 

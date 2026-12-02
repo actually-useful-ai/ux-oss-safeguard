@@ -4,6 +4,12 @@ __pycache__/
 *.pyc
 .cache/
 .env
+.env.*
+!.env.example
+.venv/
+venv/
+env/
+.cursor/
 .playwright-mcp/
 *.backup
 CLAUDE.md

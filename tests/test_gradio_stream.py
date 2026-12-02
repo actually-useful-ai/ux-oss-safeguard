@@ -35,7 +35,8 @@ class Response:
         yield b""
         yield b"not-json"
         for chunk in self.chunks:
-            yield json.dumps({"message": {"content": chunk}}).encode()
+            message = chunk if isinstance(chunk, dict) else {"content": chunk}
+            yield json.dumps({"message": message}).encode()
 
 
 class StreamingTest(unittest.TestCase):
@@ -87,6 +88,24 @@ class StreamingTest(unittest.TestCase):
     def test_empty_analysis_and_repeated_marker_preserve_final_text(self):
         output, _ = self.run_stream(["assistantfinalPASS", " assistantfinal literal"])
         self.assertEqual(output[-1][:2], ("(No analysis)", "PASS assistantfinal literal"))
+
+    def test_proxy_thinking_and_content_fields(self):
+        for chunks in [
+            [{"thinking": "Policy allows it.", "content": ""}, {"content": "PASS"}],
+            [{"thinking": "Policy allows it.", "content": "PASS"}],
+            [{"thinking": "Policy "}, {"thinking": "allows it."}, {"content": "PA"}, {"content": "SS"}],
+        ]:
+            with self.subTest(chunks=chunks):
+                output, _ = self.run_stream(chunks)
+                self.assertEqual(output[-1][:2], ("Policy allows it.", "PASS"))
+
+    def test_content_only_proxy_response_is_a_verdict(self):
+        output, _ = self.run_stream([{"content": "PA"}, {"content": "SS"}])
+        self.assertEqual(output[-1][:2], ("(No analysis)", "PASS"))
+
+    def test_empty_thinking_does_not_hide_verdict(self):
+        output, _ = self.run_stream([{"thinking": "", "content": "PASS"}])
+        self.assertEqual(output[-1][:2], ("(No analysis)", "PASS"))
 
 
 if __name__ == "__main__":

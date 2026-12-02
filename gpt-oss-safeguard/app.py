@@ -5,9 +5,9 @@ gpt-oss-safeguard-20b. Set OLLAMA_URL and OLLAMA_MODEL to use a local
 Ollama server instead. Sampling settings also accept environment overrides.
 
 The request uses the policy as its system message. generate_stream yields
-analysis, verdict and metadata as the response arrives, preserving text on
-either side of the first assistantfinal boundary. The original interface
-came from OpenAI's Hugging Face Space; see this directory's README.
+analysis, verdict and metadata as the response arrives, accepting separate
+thinking/content fields or the first assistantfinal boundary. The original
+interface came from OpenAI's Hugging Face Space; see this directory's README.
 """
 
 import os
@@ -190,7 +190,8 @@ def generate_stream(
         yield f"Error: {e}", "", ""
         return
 
-    analysis = None
+    thinking = ""
+    separate_thinking = False
     output = ""
     for raw in resp.iter_lines():
         if not raw:
@@ -199,20 +200,26 @@ def generate_stream(
             data = json.loads(raw)
         except json.JSONDecodeError:
             continue
-        token = (data.get("message") or {}).get("content") or ""
-        if not token:
+        message = data.get("message") or {}
+        token = message.get("content") or ""
+        thought = message.get("thinking") or ""
+        separate_thinking = separate_thinking or "thinking" in message
+        if not token and not thought:
             continue
 
+        thinking += thought
         output += token
-        if analysis is None and "assistantfinal" in output:
-            before, output = output.split("assistantfinal", 1)
-            analysis = re.sub(r'^analysis\s*', '', before)
-
-        if analysis is None:
+        if separate_thinking:
+            analysis_text = thinking
+            final_text = output
+        elif "assistantfinal" in output:
+            before, final_text = output.split("assistantfinal", 1)
+            analysis_text = re.sub(r'^analysis\s*', '', before)
+        elif output.startswith("analysis") or "assistantfinal".startswith(output):
             analysis_text = re.sub(r'^analysis\s*', '', output)
             final_text = None
         else:
-            analysis_text = analysis
+            analysis_text = None
             final_text = output
         elapsed = time.time() - start
         meta = f"Model: {MODEL_ID} | Time: {elapsed:.1f}s | max_new_tokens={max_new_tokens}"

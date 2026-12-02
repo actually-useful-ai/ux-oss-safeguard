@@ -2,7 +2,6 @@
 <html lang="en" data-theme="light" data-font-size="md" data-reduced-motion="false">
 <head>
   <meta charset="UTF-8">
-  <link rel="icon" type="image/x-icon" href="/assets/images/favicon.ico">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Safeguard · IO Suite</title>
   <meta name="description" content="Classify content against custom safety policies using OpenAI's gpt-oss-safeguard-20b">
@@ -15,9 +14,9 @@
   <meta name="twitter:title" content="OpenAI OSS-Safeguard">
   <meta name="twitter:description" content="Classify content against safety policies. Paste a message, get a classification code.">
   <meta name="twitter:image" content="https://dr.eamer.dev/io/safeguard/screenshots/safeguard-og-share.png">
-  <link rel="stylesheet" href="/io/shared/css/io-theme.css">
-  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <script src="/io/shared/js/theme.js"></script>
+  <link rel="stylesheet" href="assets/theme.css">
+  <script src="assets/theme.js" defer></script>
+  <script src="assets/ndjson.js"></script>
   <style>
     [data-font-size="sm"] { --font-size-base: 13px; }
     [data-font-size="md"] { --font-size-base: 15px; }
@@ -537,7 +536,7 @@
     const SPLIT_TOKEN = 'assistantfinal';
     const SPLIT_RE = /assistantfinal/i;
     const MODEL = 'gpt-oss-safeguard';
-    const API_BASE = location.hostname === 'localhost' ? location.origin : `${location.origin}/io/safeguard`;
+    const API_BASE = location.pathname.startsWith('/io/safeguard/') ? `${location.origin}/io/safeguard` : location.origin;
 
     const generateBtn = document.getElementById('generateBtn');
     const clearBtn = document.getElementById('clearBtn');
@@ -839,51 +838,46 @@
         });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`);
 
-        const reader = resp.body.getReader(), dec = new TextDecoder();
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          for (const line of dec.decode(value).split('\n').filter(l => l.trim())) {
-            try {
-              const data = JSON.parse(line);
-              if (data.done) {
-                const tok = data.eval_count ? ` · ${data.eval_count} tok` : '';
-                metaOut.textContent = `${MODEL} · ${((Date.now() - startTime) / 1000).toFixed(1)}s${tok}`;
-                continue;
-              }
-              const token = data.message?.content || '';
-              const thinking = data.message?.thinking || '';
+        for await (const line of readNDJSONLines(resp.body)) {
+          try {
+            const data = JSON.parse(line);
+            if (data.done) {
+              const tok = data.eval_count ? ` · ${data.eval_count} tok` : '';
+              metaOut.textContent = `${MODEL} · ${((Date.now() - startTime) / 1000).toFixed(1)}s${tok}`;
+              continue;
+            }
+            const token = data.message?.content || '';
+            const thinking = data.message?.thinking || '';
 
-              if (thinking) { thinkingBuf += thinking; setOutput(analysisOut, thinkingBuf, true, 'reasoning'); hasThinking = true; }
-              if (token) {
-                buffer += token;
-                if (hasThinking) {
-                  setOutput(analysisOut, thinkingBuf, false, 'reasoning');
+            if (thinking) { thinkingBuf += thinking; setOutput(analysisOut, thinkingBuf, true, 'reasoning'); hasThinking = true; }
+            if (token) {
+              buffer += token;
+              if (hasThinking) {
+                setOutput(analysisOut, thinkingBuf, false, 'reasoning');
+                setSignal(analysisSignal, 'done', 'Reasoning');
+                setSignal(verdictSignal, 'active', 'Verdict');
+                setOutput(verdictOut, buffer, true, 'verdict');
+                const parsed = parseSeverityCode(buffer);
+                applySeverityClass(parsed);
+              } else {
+                const idx = buffer.search(SPLIT_RE);
+                if (idx !== -1 && !splitFound) {
+                  splitFound = true;
+                  splitAt = idx + SPLIT_TOKEN.length; // record verdict start once
+                  setOutput(analysisOut, buffer.slice(0, idx).replace(/^analysis\s*/i, '').trim(), false, 'reasoning');
                   setSignal(analysisSignal, 'done', 'Reasoning');
                   setSignal(verdictSignal, 'active', 'Verdict');
-                  setOutput(verdictOut, buffer, true, 'verdict');
-                  const parsed = parseSeverityCode(buffer);
-                  applySeverityClass(parsed);
+                  setOutput(verdictOut, buffer.slice(splitAt).trim() || null, true, 'verdict');
+                } else if (splitFound) {
+                  const v = buffer.slice(splitAt).trim(); // use stored offset, no re-search
+                  setOutput(verdictOut, v, true, 'verdict');
+                  applySeverityClass(parseSeverityCode(v));
                 } else {
-                  const idx = buffer.search(SPLIT_RE);
-                  if (idx !== -1 && !splitFound) {
-                    splitFound = true;
-                    splitAt = idx + SPLIT_TOKEN.length; // record verdict start once
-                    setOutput(analysisOut, buffer.slice(0, idx).replace(/^analysis\s*/i, '').trim(), false, 'reasoning');
-                    setSignal(analysisSignal, 'done', 'Reasoning');
-                    setSignal(verdictSignal, 'active', 'Verdict');
-                    setOutput(verdictOut, buffer.slice(splitAt).trim() || null, true, 'verdict');
-                  } else if (splitFound) {
-                    const v = buffer.slice(splitAt).trim(); // use stored offset, no re-search
-                    setOutput(verdictOut, v, true, 'verdict');
-                    applySeverityClass(parseSeverityCode(v));
-                  } else {
-                    setOutput(analysisOut, buffer.replace(/^analysis\s*/i, ''), true, 'reasoning');
-                  }
+                  setOutput(analysisOut, buffer.replace(/^analysis\s*/i, ''), true, 'reasoning');
                 }
               }
-            } catch (e) { console.warn('Safeguard: malformed stream chunk', e); }
-          }
+            }
+          } catch (e) { console.warn('Safeguard: malformed stream chunk', e); }
         }
 
         // Final

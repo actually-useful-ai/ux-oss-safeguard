@@ -1,11 +1,6 @@
 # Safeguard
 
-Classify content against safety policies. Paste a message, get a verdict: **PASS**, **FAIL**, or **ESCALATE**.
-
-![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
-![Node.js](https://img.shields.io/badge/node.js-18+-green.svg)
-![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)
-[![Live](https://img.shields.io/badge/live-dr.eamer.dev%2Fio%2Fsafeguard-blue.svg)](https://dr.eamer.dev/io/safeguard/)
+I use Safeguard to classify content against editable safety policies through web and Gradio interfaces. Paste a message to get a verdict: **PASS**, **FAIL**, or **ESCALATE**.
 
 Built on OpenAI's [`gpt-oss-safeguard-20b`](https://huggingface.co/openai/gpt-oss-safeguard-20b) model, served through the [HuggingFace Inference API](https://huggingface.co/docs/api-inference/).
 
@@ -33,7 +28,7 @@ The model reads both, thinks through its classification, and returns a verdict w
 
 ### Verdict system
 
-Every evaluation produces one of three outcomes:
+The interface recognizes these verdicts when the model returns a supported label:
 
 | Verdict | Color | Meaning |
 |---------|-------|---------|
@@ -85,7 +80,7 @@ The model outputs structured labels following a prefix system:
 
 Sub-codes after a dot add specifics: `D-SP4.a` for phishing, `D-VH3.b` for incitement.
 
-You can edit the policy textarea to write your own classification rules. The model works with any policy structure; it's not limited to these 8 categories.
+You can edit the policy textarea to write your own classification rules. The policy editor accepts custom text; model output may vary with the policy and prompt.
 
 ## About the model
 
@@ -107,10 +102,10 @@ Browser  →  proxy-server.js (port 3456)  →  HuggingFace Inference API
                                               (openai/gpt-oss-safeguard-20b)
 ```
 
-The proxy is a single Node.js file with **zero npm dependencies**: just `http`, `https`, `fs`, and `path` from the standard library. It does three things:
+The proxy uses only Node.js standard library modules and has no npm dependencies. It does three things:
 
 1. **Serves the HTML frontends**: the evaluator at `/` and the chat interface at `/chat`
-2. **Translates request formats**: the frontend sends requests in OpenAI-compatible format; the proxy forwards them to HuggingFace's chat completions endpoint
+2. **Translates request formats**: the frontend sends requests in Ollama format; the proxy forwards them to HuggingFace's chat completions endpoint
 3. **Streams responses**: SSE from HuggingFace gets translated to newline-delimited JSON chunks that the frontend parses incrementally
 
 ### Files
@@ -122,6 +117,7 @@ The proxy is a single Node.js file with **zero npm dependencies**: just `http`, 
 | `ollama-chat.html` | General chat interface with live reasoning/thinking display. |
 | `gpt-oss-safeguard/app.py` | Gradio version of the evaluator (separate, port 7860). |
 | `start.sh` | Service startup script. |
+| `assets/` | Standalone theme and browser stream reader, served by the proxy. |
 
 ## Running it
 
@@ -142,7 +138,20 @@ node proxy-server.js
 # http://localhost:3456/chat    → chat interface
 ```
 
-Override the port with `PORT=8080 node proxy-server.js`.
+The proxy binds to `127.0.0.1` by default. Override the port with
+`PORT=8080 node proxy-server.js`. Set `HOST` explicitly if another bind address
+is needed.
+
+Behind a reverse proxy, set `TRUSTED_PROXIES` to a comma-separated list of its
+exact IP addresses, such as `TRUSTED_PROXIES=127.0.0.1,::1`. Forwarded IP headers
+are ignored for other socket peers. The reverse proxy must append or overwrite
+`X-Forwarded-For` with the actual connecting client address. Only trusted hops
+are skipped when resolving the client address from right to left.
+
+The funded API relay allows 20 requests per client IP per 10 minutes and six
+concurrent upstream requests. `options.num_predict` must be a positive integer;
+it defaults to 4,096 and larger values are clamped to 4,096. These in-memory
+limits reset on restart and are not authentication.
 
 No `npm install` needed; there are no dependencies.
 
@@ -159,8 +168,19 @@ python app.py
 ```
 
 To use a local Ollama server instead, set `OLLAMA_URL=http://localhost:11434`
-and `OLLAMA_MODEL` to an installed model. Offline transport and streaming tests run
-with `python3 -m unittest discover -s tests -v`; they make no model requests.
+and `OLLAMA_MODEL` to an installed model. See the [Gradio setup and provenance
+notes](gpt-oss-safeguard/README.md) for its current limits.
+
+### Offline checks
+
+```sh
+python3 -m unittest discover -s tests -v
+node --test tests/test_browser_stream.js tests/test_proxy.js
+node --check proxy-server.js
+```
+
+The fixtures make no model requests. Classification accuracy and browser
+accessibility still need manual validation.
 
 ## Example walkthrough
 
@@ -178,22 +198,29 @@ Try the **Legitimate** tab; a support request should come back **PASS**.
 
 This runs on [dr.eamer.dev](https://dr.eamer.dev) as part of the IO Suite, registered as the `safeguard` service. Caddy proxies `/io/safeguard/*` to port 3456.
 
-Both HTML files use the [IO Suite shared theme](https://dr.eamer.dev/io/) for consistent light/dark mode toggling across the ecosystem.
+Both HTML files use the bundled `assets/theme.css`, `assets/theme.js`, and
+`assets/ndjson.js`. The proxy serves these files, so local use does not require
+IO Suite shared assets or external fonts. Keep `assets/` beside the HTML files
+when deploying. For deployment rollback, restore the prior release's proxy,
+HTML, and assets together and review the `HOST` and `TRUSTED_PROXIES` settings.
 
 ## Accessibility
 
-Both interfaces are built with accessibility as a baseline, not an afterthought:
+I include keyboard focus styles, theme controls, reduced-motion styles, and
+status attributes in the interfaces. The evaluator also includes a skip link
+and text-size controls. I have not verified full keyboard or screen-reader
+coverage or WCAG AA conformance for both themes.
 
-- **Skip link**: keyboard users can jump past the header directly to the main content
-- **Live region**: the verdict output uses `aria-busy` so screen readers announce when evaluation is running
-- **Reduced motion**: animations and transitions are disabled automatically when `prefers-reduced-motion` is set
-- **Full keyboard navigation**: every control is reachable and operable without a mouse
-- **WCAG contrast**: color choices meet AA contrast ratios in both light and dark themes
+## Current limits
+
+The default backend requires Hugging Face inference access. Model responses
+can omit a recognizable verdict, and these transport tests do not establish
+classification reliability. The Gradio integration and a hosted Space deployment
+still need end-to-end validation.
 
 ## License
 
-MIT
-
----
-
-**Luke Steuber** · [lukesteuber.com](https://lukesteuber.com) · [@lukesteuber.com](https://bsky.app/profile/lukesteuber.com)
+[MIT](LICENSE) for my original contributions. The Gradio interface is attributed
+to an OpenAI Hugging Face Space, but its exact upstream source and license are
+unconfirmed. See the [provenance notes](gpt-oss-safeguard/README.md) before
+redistributing that third-party material.

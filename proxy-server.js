@@ -12,8 +12,14 @@ const https = require('https');
 const { readFile } = require('fs').promises;
 const path = require('path');
 const { homedir } = require('os');
+const { isIP } = require('net');
 
 const PORT = parseInt(process.env.PORT || '3456', 10);
+const HOST = process.env.HOST || '127.0.0.1';
+const normalizeIp = ip => ip.replace(/^::ffff:/, '');
+const TRUSTED_PROXIES = new Set((process.env.TRUSTED_PROXIES || '')
+    .split(',').map(ip => normalizeIp(ip.trim())).filter(ip => isIP(ip)));
+const MAX_OUTPUT_TOKENS = 4096;
 const HF_BASE = 'https://router.huggingface.co/v1';
 const HF_MODEL = 'openai/gpt-oss-safeguard-20b';
 
@@ -40,14 +46,28 @@ const RATE_MAX = 20;                   // requests per window per IP
 const rateBuckets = new Map();         // ip -> array of request timestamps (ms)
 let lastRatePrune = 0;
 
-// Resolve client IP: leftmost X-Forwarded-For (behind Caddy), else socket addr.
+// Only configured socket peers may supply forwarded client addresses.
 function clientIp(req) {
+    const peer = normalizeIp(req.socket?.remoteAddress || 'unknown');
     const xff = req.headers['x-forwarded-for'];
-    if (xff) {
-        const first = xff.split(',')[0].trim();
-        if (first) return first;
+    if (!TRUSTED_PROXIES.has(peer) || typeof xff !== 'string') return peer;
+    const chain = xff.split(',').map(ip => normalizeIp(ip.trim()));
+    if (chain.some(ip => !isIP(ip))) return peer;
+    // Walk from the nearest hop so a client-supplied prefix cannot bypass limits.
+    for (let i = chain.length - 1; i >= 0; i--) {
+        if (!TRUSTED_PROXIES.has(chain[i])) return chain[i];
     }
-    return (req.socket && req.socket.remoteAddress) || 'unknown';
+    return peer;
+}
+
+function outputTokens(value) {
+    if (value === undefined) return MAX_OUTPUT_TOKENS;
+    if (!Number.isSafeInteger(value) || value < 1) {
+        const error = new Error('options.num_predict must be a positive integer');
+        error.statusCode = 400;
+        throw error;
+    }
+    return Math.min(value, MAX_OUTPUT_TOKENS);
 }
 
 // Returns { ok: true } or { ok: false, retryAfter: <seconds> }.
@@ -78,9 +98,8 @@ function checkRateLimit(req) {
     return { ok: true };
 }
 
-// Global concurrency cap on in-flight upstream HF requests. Spoof-proof
-// backstop: a forged X-Forwarded-For dodges the per-IP limiter but still
-// counts against this. Each accepted /api/chat call must call releaseSlot()
+// Global concurrency cap on in-flight upstream HF requests. Each accepted
+// /api/chat call must call releaseSlot()
 // exactly once (guarded by a per-request flag to prevent double-decrement).
 const MAX_INFLIGHT = 6;
 const INFLIGHT_RETRY_AFTER = 5; // seconds
@@ -112,21 +131,33 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
+    // Keep relative asset URLs valid for the chat page.
+    if (pathname === '/chat/') {
+        res.writeHead(308, { Location: '../chat' });
+        res.end();
+        return;
+    }
+
     // Serve static files
     const routes = {
         '/': 'safeguard.html',
         '/index.html': 'safeguard.html',
         '/chat': 'ollama-chat.html',
-        '/chat/': 'ollama-chat.html',
         '/ollama-chat.html': 'ollama-chat.html',
         '/safeguard.html': 'safeguard.html',
+        '/assets/theme.css': 'assets/theme.css',
+        '/assets/theme.js': 'assets/theme.js',
+        '/assets/ndjson.js': 'assets/ndjson.js',
     };
 
     if (routes[pathname]) {
         try {
-            const html = await readFile(path.join(__dirname, routes[pathname]), 'utf8');
-            res.writeHead(200, { 'Content-Type': 'text/html' });
-            res.end(html);
+            const file = routes[pathname];
+            const content = await readFile(path.join(__dirname, file), 'utf8');
+            const contentType = file.endsWith('.css') ? 'text/css'
+                : file.endsWith('.js') ? 'text/javascript' : 'text/html';
+            res.writeHead(200, { 'Content-Type': `${contentType}; charset=utf-8` });
+            res.end(content);
         } catch {
             res.writeHead(404, { 'Content-Type': 'text/plain' });
             res.end('Not found');
@@ -206,7 +237,7 @@ const server = http.createServer(async (req, res) => {
             const hfPayload = JSON.stringify({
                 model: HF_MODEL,
                 messages: ollamaReq.messages || [],
-                max_tokens: ollamaReq.options?.num_predict || 4096,
+                max_tokens: outputTokens(ollamaReq.options?.num_predict),
                 temperature: ollamaReq.options?.temperature ?? 1.0,
                 top_p: ollamaReq.options?.top_p ?? 1.0,
                 stream: !!ollamaReq.stream,
@@ -220,7 +251,7 @@ const server = http.createServer(async (req, res) => {
         } catch (err) {
             console.error('Proxy error:', err.message);
             if (!res.headersSent) {
-                res.writeHead(502, { 'Content-Type': 'application/json' });
+                res.writeHead(err.statusCode || 502, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: err.message }));
             }
         } finally {
@@ -420,6 +451,6 @@ function fetchHF(endpoint, payload) {
     });
 }
 
-server.listen(PORT, () => {
-    console.log(`Safeguard proxy running on port ${PORT} (HuggingFace backend)`);
+server.listen(PORT, HOST, () => {
+    console.log(`Safeguard proxy running at http://${HOST}:${PORT} (HuggingFace backend)`);
 });

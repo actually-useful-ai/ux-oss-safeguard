@@ -2,12 +2,12 @@
 <html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
-  <link rel="icon" type="image/x-icon" href="/assets/images/favicon.ico">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Chat · Safeguard · IO Suite</title>
   <meta name="description" content="Chat interface for local Ollama models with live thinking display">
-  <link rel="stylesheet" href="/io/shared/css/io-theme.css">
-  <script src="/io/shared/js/theme.js"></script>
+  <link rel="stylesheet" href="assets/theme.css">
+  <script src="assets/theme.js" defer></script>
+  <script src="assets/ndjson.js"></script>
   <style>
     /* ─── Chat-specific ─── */
     *, *::before, *::after { box-sizing: border-box; }
@@ -292,11 +292,11 @@
 <body>
   <header class="sg-header">
     <div class="sg-header-left">
-      <a href="/io/" class="io-back" aria-label="Back to IO Suite">IO</a>
+      <a href="https://dr.eamer.dev/io/" class="io-back" aria-label="Back to IO Suite">IO</a>
       <span class="sg-title">Safeguard</span>
       <nav class="sg-nav" aria-label="Tool navigation">
-        <a href="/io/safeguard/">Evaluate</a>
-        <a href="/io/safeguard/chat" class="active" aria-current="page">Chat</a>
+        <a href="./">Evaluate</a>
+        <a href="chat" class="active" aria-current="page">Chat</a>
       </nav>
     </div>
     <div class="sg-header-right">
@@ -328,9 +328,9 @@
       stream: true
     };
 
-    const API_BASE = location.hostname === 'localhost'
-      ? `${location.origin}`
-      : `${location.origin}/io/safeguard`;
+    const API_BASE = location.pathname.startsWith('/io/safeguard/')
+      ? `${location.origin}/io/safeguard`
+      : location.origin;
 
     let messages = [];
     let abortController = null;
@@ -478,39 +478,30 @@
 
         // Clear loading dots on first token
         let firstToken = true;
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
+        for await (const line of readNDJSONLines(response.body)) {
+          try {
+            const data = JSON.parse(line);
+            const content = data.message?.content || '';
+            const thinking = data.message?.thinking || '';
 
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
+            if (firstToken && (content || thinking)) {
+              rBody.textContent = '';
+              firstToken = false;
+            }
 
-          const lines = decoder.decode(value).split('\n').filter(l => l.trim());
-          for (const line of lines) {
-            try {
-              const data = JSON.parse(line);
-              const content = data.message?.content || '';
-              const thinking = data.message?.thinking || '';
+            if (thinking) {
+              fullThinking += thinking;
+              liveThinking.style.display = '';
+              liveThinking.querySelector('.thinking-body').textContent = fullThinking;
+            }
 
-              if (firstToken && (content || thinking)) {
-                rBody.textContent = '';
-                firstToken = false;
-              }
+            if (content) {
+              fullContent += content;
+              rBody.textContent = fullContent;
+            }
 
-              if (thinking) {
-                fullThinking += thinking;
-                liveThinking.style.display = '';
-                liveThinking.querySelector('.thinking-body').textContent = fullThinking;
-              }
-
-              if (content) {
-                fullContent += content;
-                rBody.textContent = fullContent;
-              }
-
-              chatContainer.scrollTop = chatContainer.scrollHeight;
-            } catch {}
-          }
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+          } catch {}
         }
 
         messages.push({ role: 'assistant', content: fullContent });
